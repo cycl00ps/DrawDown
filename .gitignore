@@ -1,0 +1,21 @@
+# Build
+converter/build/
+# Dependencies
+frontend/node_modules/
+backend/node_modules/
+# SketchUp SDK (set SKETCHUP_SDK_ROOT locally)
+SDK_WIN*/
+SDK_*/
+# Environment / secrets
+.env
+.env.local
+.env.*.local
+# IDE
+.vs/
+.idea/
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+# Logs
+*.log
