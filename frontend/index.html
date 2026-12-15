@@ -21,8 +21,8 @@
     }
     #ui button:hover, #ui label:hover { background: #3a3a3a; }
     #ui input[type="file"] { display: none; }
-    #light-wrap, #exposure-wrap, #near-wrap, #speed-wrap, #sky-tint-wrap, #ambient-tint-wrap { display: flex; align-items: center; gap: 8px; font-size: 12px; }
-    #light-wrap input[type="range"], #exposure-wrap input[type="range"], #near-wrap input[type="range"], #speed-wrap input[type="range"], #sky-tint-wrap input[type="range"], #ambient-tint-wrap input[type="range"] { width: 90px; }
+    #light-wrap, #exposure-wrap, #near-wrap, #far-wrap, #speed-wrap, #sky-tint-wrap, #ambient-tint-wrap { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+    #light-wrap input[type="range"], #exposure-wrap input[type="range"], #near-wrap input[type="range"], #far-wrap input[type="range"], #speed-wrap input[type="range"], #sky-tint-wrap input[type="range"], #ambient-tint-wrap input[type="range"] { width: 90px; }
     #status { font-size: 12px; color: #888; margin-left: auto; }
     #hint {
       position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
@@ -36,6 +36,9 @@
       padding: 12px; background: rgba(0,0,0,0.6); border-radius: 0 0 8px 0;
       font-size: 12px; max-height: 60vh; overflow-y: auto;
     }
+    #panels ul { list-style: none; padding-inline-start: 12px; }
+    #panels details { margin-block: 6px; }
+    #panels summary { cursor: pointer; }
     #panels h3 { margin: 0 0 8px 0; font-size: 11px; text-transform: uppercase; color: #888; }
     #layers-list { list-style: none; }
     #layers-list li { display: flex; align-items: center; gap: 8px; padding: 4px 0; cursor: pointer; }
@@ -56,9 +59,17 @@
     <div id="light-wrap"><label for="light-slider">Light</label><input type="range" id="light-slider" min="0" max="200" value="100" /></div>
     <div id="exposure-wrap"><label for="exposure-slider">Exposure</label><input type="range" id="exposure-slider" min="50" max="200" value="100" /></div>
     <div id="near-wrap"><label for="near-slider">Near</label><input type="range" id="near-slider" min="1" max="100" value="10" /></div>
+    <div id="far-wrap"><label for="far-slider">Far</label><input type="range" id="far-slider" min="0" max="1000" step="any" value="1000" /><output id="far-distance" for="far-slider">2000 m</output></div>
     <div id="speed-wrap"><label for="speed-slider">Speed</label><input type="range" id="speed-slider" min="5" max="200" value="100" /></div>
     <div id="sky-tint-wrap"><label for="sky-tint-slider">Sky</label><input type="range" id="sky-tint-slider" min="0" max="100" value="0" /></div>
     <div id="ambient-tint-wrap"><label for="ambient-tint-slider">Ambient</label><input type="range" id="ambient-tint-slider" min="0" max="100" value="0" /></div>
+    <label hidden>Saved view <select id="saved-view"></select> <button type="button" id="restore-view">Restore</button></label>
+    <div id="solar-controls" hidden>
+      <label>Site time <input id="site-time" type="datetime-local" step="1"></label>
+      <label>UTC offset <input id="site-offset" type="number" min="-12" max="14" step="0.25"></label>
+      <label><input id="site-dst" type="checkbox"> DST</label>
+      <label><input id="site-shadows" type="checkbox"> Shadows</label>
+    </div>
     <button type="button" id="reset-cam">Reset camera</button>
     <label class="edges-toggle"><input type="checkbox" id="edges-toggle" checked /> Edges</label>
     <label class="contours-toggle"><input type="checkbox" id="contours-toggle" checked /> Contours</label>
@@ -67,6 +78,10 @@
   <div id="panels" style="display: none;">
     <h3>Layers</h3>
     <ul id="layers-list"></ul>
+    <details id="model-objects" hidden><summary>Model objects</summary><button type="button" id="clear-isolation">Clear isolation</button><ul></ul></details>
+    <details id="model-sections" hidden><summary>Section cuts</summary><ul></ul></details>
+    <label id="guides-control" hidden><input id="show-guides" type="checkbox"> Guides</label>
+    <label id="annotation-control" hidden><input id="show-annotations" type="checkbox" checked> Annotations</label>
   </div>
   <canvas id="canvas"></canvas>
   <div id="hint">WASD move · R/F up/down · Drag to look · Arrows pitch/yaw · Q/E roll</div>

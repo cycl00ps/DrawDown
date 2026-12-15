@@ -77,7 +77,7 @@ Conversion runs in these stages:
 
 1. **Initialize** – `SUInitialize`, load model with `SUModelCreateFromFileWithStatus`, create `SUTextureWriter`, get root `SUEntitiesRef` and model layers.
 2. **Geometry collection** – Traverse entities (faces, groups, component instances) and bucket triangulated face geometry by (layer, material). Collect placed image entities as quads. Collect line segments (with per-edge color) from curves and standalone edges.
-3. **glTF build** – Build a single tinygltf Model: one buffer, accessors/bufferViews, materials (with textures and images), one mesh per layer plus one mesh for lines, one scene with one node per mesh. Write to file as GLB.
+3. **glTF build** – Build a single tinygltf Model: one buffer, accessors/bufferViews, materials (with textures and images), meshes grouped by object and tag, saved cameras, and a default scene with an optional auxiliary scene. Write to file as GLB.
 
 ```mermaid
 flowchart LR
@@ -99,7 +99,7 @@ flowchart LR
   subgraph gltf [glTF build]
     Materials[Materials + Textures + Images]
     Meshes[Per-layer meshes + ContourLines]
-    Scene[Single scene, defaultScene 0]
+    Scene[Default view and optional auxiliary scene]
     Write[WriteGltfSceneToFile GLB]
   end
   SKP --> SUInit --> Load --> TexWriter --> Entities --> Layers
@@ -155,7 +155,7 @@ flowchart LR
   If a face has a texture, the material has `baseColorTexture` (texCoord 0) and `baseColorFactor` set to (1, 1, 1, 1). The texture image is obtained via `SUTextureWriterGetImageRep`, converted to 32-bit RGBA (alpha preserved), then encoded as PNG and embedded in the GLB. All textures share one sampler (LINEAR filtering, REPEAT wrap).
 
 - **Alpha**  
-  If the material color has alpha &lt; 255, or if the texture image has any non-opaque pixel, `alphaMode` is set to `"BLEND"`; otherwise it is left unset. All mesh materials have `doubleSided: true`.
+  If the material color has alpha &lt; 255, or if the texture image has any non-opaque pixel, `alphaMode` is set to `"BLEND"`; otherwise it is left unset. Face surfaces use separate, single-sided front and back primitives. Placed images remain two-sided.
 
 - **Deduplication**  
   Materials are deduplicated by `MaterialKey` (texture_id, color_r, color_g, color_b, color_a). Order is determined by first occurrence. Geometry is bucketed by `LayerMaterialKey` (layer index + MaterialKey).
@@ -164,7 +164,7 @@ flowchart LR
 
 - Model layers come from `SUModelGetNumLayers` / `SUModelGetLayers`; names from `SULayerGetName`. If the model has no layers, a single name `"Default"` is used.
 
-- **Mesh structure:** One glTF mesh is emitted per layer that has at least one face. Each such mesh has one primitive per (layer, material) chunk that has data. The corresponding node name is `"Layer: " + layer_name`. All layer nodes are direct children of the single scene (no hierarchy).
+- **Mesh structure:** Meshes are grouped under their owning group or component and tag. Equivalent definition-local mesh data can be shared across occurrences.
 
 ### 5.4 Line segments (contour / edges)
 
@@ -174,7 +174,7 @@ flowchart LR
 
 ### 5.5 Transforms
 
-- The root has identity transform. Groups and instances apply their local transform; the combined transform is applied to vertices, normals, and line endpoints during collection. **No transform nodes** are written in the glTF: geometry is baked into world space per layer.
+- The glTF root rotates SketchUp Z-up to glTF Y-up. Group and component nodes preserve local matrices, and their geometry is authored in local metres.
 
 ### 5.6 Units
 
@@ -202,51 +202,30 @@ flowchart LR
 
 ---
 
-## 6. What is NOT converted
+## 6. SketchUp views and metadata
 
-The following are **not** read or written. This list is the reference for future work.
+New exports contain a default glTF scene for the saved current view, standard
+glTF cameras and materials, and a versioned DrawDown metadata object. When saved
+scenes or explicitly requested tags need additional geometry, the viewer uses
+the auxiliary scene and restores the selected view's visibility.
 
-- **Guide points**  
-  `SUEntitiesGetNumGuidePoints` / `SUEntitiesGetGuidePoints` are never called. Guide points do not appear in the GLB.
+- Perspective and orthographic cameras, saved solar settings, basic rendering
+  styles, and scene visibility are carried into the viewer.
+- Groups and component instances retain their hierarchy. Identical material and
+  geometry variants share mesh data. Tags retain their folders.
+- PBR exports include metallic, roughness, normal, and occlusion maps when
+  available. Base textures and material opacity continue to export independently.
+- Section planes, text, dimensions, guide geometry, and 3D polylines are
+  exported for the read-only viewer. Section fills are generated for closed
+  contours. Open contours can still show cut outlines.
 
-- **Guide lines**  
-  `SUEntitiesGetNumGuideLines` / `SUEntitiesGetGuideLines` are never called. Guide lines do not appear.
+Build with SketchUp C SDK 2025.1 or newer for per-scene sections and PBR.
+The converter accepts an optional third argument pointing to a JSON array of
+additional tag names to include. The two-argument invocation remains valid.
 
-- **Dimensions**  
-  `SUEntitiesGetNumDimensions` and dimension entities are never read. No dimension geometry or text in the GLB.
-
-- **Section planes**  
-  `SUEntitiesGetNumSectionPlanes` is never called. Section plane state is not exported.
-
-- **Texts**  
-  `SUEntitiesGetNumTexts` is never called. 3D text entities are not exported.
-
-- **Polyline3D**  
-  `SUEntitiesGetNumPolyline3ds` is never called. Polyline3D entities are not exported (only curves and standalone edges contribute to lines).
-
-- **Arc curves as separate geometry**  
-  Arc curves are not treated as a distinct type; curves are traversed as edge lists only (same line export as other curves).
-
-- **Layer folders**  
-  Only the flat list from `SUModelGetLayers` is used. Layer folder hierarchy (if exposed by the API) is not represented.
-
-- **Component / group names**  
-  No glTF node or mesh names for individual groups or component instances; only `"Layer: <name>"` and `"ContourLines"`. Hierarchy is flattened to layers + one line mesh.
-
-- **Scenes / pages**  
-  SketchUp scenes (pages) are not read or exported. Single glTF scene only.
-
-- **Styles**  
-  Face styles and other style aspects are not exported. (Edge/line color is exported via `SUEdgeGetColor`; layer line style is not used as fallback.)
-
-- **Environment**  
-  Shadows, fog, sun, or other environment settings are not exported.
-
-- **Metadata / extras**  
-  No bounding box, LLA, or custom extras are written to the glTF.
-
-- **Instanced rendering**  
-  Each instance’s geometry is expanded into the layer buckets. No glTF instancing (e.g. KHR_mesh_quantization or EXT_mesh_gpu_instancing).
+SketchUp's appearance depends on its renderer. DrawDown approximates styles
+and supports inspection and sun studies. Artist effects such as sketchy line
+strokes and photo matching require separate rendering support.
 
 ---
 

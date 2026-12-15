@@ -45,6 +45,20 @@ app.post('/api/convert', upload.single('file'), async (req, res) => {
   const skpPath = req.file.path;
   const outPath = skpPath + '.glb';
 
+  const tagsPath = skpPath + '.tags.json';
+  let options;
+  if (req.body.includeHiddenTags !== undefined) {
+    try {
+      options = JSON.parse(req.body.includeHiddenTags);
+      if (!Array.isArray(options) || options.some(tag => typeof tag !== 'string')) {
+        throw new Error('Expected tag names');
+      }
+    } catch {
+      await fs.unlink(skpPath).catch(() => {});
+      return res.status(400).send('includeHiddenTags must be a JSON array of tag names');
+    }
+  }
+
   try {
     const converterExists = await fs.access(CONVERTER_EXE).then(() => true).catch(() => false);
     if (!converterExists) {
@@ -54,8 +68,14 @@ app.post('/api/convert', upload.single('file'), async (req, res) => {
       );
     }
 
+    const args = [skpPath, outPath];
+    if (options?.length) {
+      await fs.writeFile(tagsPath, JSON.stringify(options));
+      args.push(tagsPath);
+    }
+
     await new Promise((resolve, reject) => {
-      const proc = spawn(CONVERTER_EXE, [skpPath, outPath], {
+      const proc = spawn(CONVERTER_EXE, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       let stderr = '';
@@ -67,6 +87,7 @@ app.post('/api/convert', upload.single('file'), async (req, res) => {
       proc.on('error', reject);
     });
 
+    if (options?.length) await fs.unlink(tagsPath).catch(() => {});
     const stat = await fs.stat(outPath);
     if (stat.size === 0) {
       await fs.unlink(outPath).catch(() => {});
@@ -77,14 +98,16 @@ app.post('/api/convert', upload.single('file'), async (req, res) => {
     res.setHeader('Content-Type', 'model/gltf-binary');
     res.setHeader('Content-Length', stat.size);
     const stream = createReadStream(outPath);
-    stream.pipe(res);
     const cleanup = async () => {
       await fs.unlink(skpPath).catch(() => {});
       await fs.unlink(outPath).catch(() => {});
     };
-    stream.on('end', cleanup);
-    stream.on('error', cleanup);
+    stream.once('close', cleanup);
+    stream.once('error', error => res.destroy(error));
+    res.once('close', () => stream.destroy());
+    stream.pipe(res);
   } catch (err) {
+    await fs.unlink(tagsPath).catch(() => {});
     await fs.unlink(skpPath).catch(() => {});
     await fs.unlink(outPath).catch(() => {});
     res.status(500).send(err.message || 'Conversion failed');
