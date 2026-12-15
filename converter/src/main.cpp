@@ -126,13 +126,88 @@ int get_layer_index_for_drawing_element(SUDrawingElementRef draw,
   return 0;
 }
 
+static bool visible(SUDrawingElementRef element) {
+  bool hidden = false;
+  if (SUDrawingElementGetHidden(element, &hidden) == SU_ERROR_NONE && hidden) return false;
+  SULayerRef layer = SU_INVALID;
+  if (SUDrawingElementGetLayer(element, &layer) != SU_ERROR_NONE) return true;
+  bool shown = true;
+  if (SULayerGetVisibility(layer, &shown) == SU_ERROR_NONE && !shown) return false;
+  SULayerFolderRef folder = SU_INVALID;
+  SULayerGetParentLayerFolder(layer, &folder);
+  while (SUIsValid(folder)) {
+    if (SULayerFolderGetVisibility(folder, &shown) == SU_ERROR_NONE && !shown) return false;
+    SULayerFolderRef parent = SU_INVALID;
+    SULayerFolderGetParentLayerFolder(folder, &parent);
+    folder = parent;
+  }
+  return true;
+}
+
+struct InheritedPaint {
+  SUMaterialRef material = SU_INVALID;
+  SUEntityRef owner = SU_INVALID;
+};
+
+static InheritedPaint inherited_paint(SUDrawingElementRef element, SUEntityRef owner,
+                                      InheritedPaint parent) {
+  SUMaterialRef material = SU_INVALID;
+  if (SUDrawingElementGetMaterial(element, &material) == SU_ERROR_NONE && SUIsValid(material))
+    return {material, owner};
+  return parent;
+}
+
+static MaterialKey face_paint(SUFaceRef face, bool front, long texture_id,
+                              SUTextureWriterRef writer, InheritedPaint paint,
+                              SUMeshHelperRef mesh, std::vector<SUPoint3D>& uv, bool& has_uv,
+                              size_t vertex_count) {
+  MaterialKey key{texture_id, 200, 200, 200, 255};
+  SUMaterialRef material = SU_INVALID;
+  if (front) SUFaceGetFrontMaterial(face, &material);
+  else SUFaceGetBackMaterial(face, &material);
+  if (SUIsInvalid(material) && SUIsValid(paint.material)) {
+    material = paint.material;
+    SUTextureRef texture = SU_INVALID;
+    if (SUMaterialGetTexture(material, &texture) == SU_ERROR_NONE) {
+      long inherited_id = -1;
+      size_t width = 0, height = 0, got = 0;
+      double s = 0, t = 0;
+      uv.resize(vertex_count);
+      const auto result = front ? SUMeshHelperGetFrontSTQCoords(mesh, vertex_count, uv.data(), &got)
+                                : SUMeshHelperGetBackSTQCoords(mesh, vertex_count, uv.data(), &got);
+      if (result == SU_ERROR_NONE && got == vertex_count &&
+          SUTextureGetDimensions(texture, &width, &height, &s, &t) == SU_ERROR_NONE &&
+          SUTextureWriterLoadEntity(writer, paint.owner, &inherited_id) == SU_ERROR_NONE) {
+        for (auto& point : uv) { point.x *= s; point.y *= t; }
+        key.texture_id = inherited_id;
+        has_uv = true;
+      } else {
+        std::fprintf(stderr, "skp2glb: inherited texture mapping unavailable; using material color\n");
+        key.texture_id = -1;
+      }
+    }
+  }
+  SUColor color;
+  if (SUMaterialGetColor(material, &color) == SU_ERROR_NONE) {
+    key.color_r = color.red;
+    key.color_g = color.green;
+    key.color_b = color.blue;
+    bool use_opacity = false;
+    double opacity = 1.0;
+    if (SUMaterialGetUseOpacity(material, &use_opacity) == SU_ERROR_NONE && use_opacity &&
+        SUMaterialGetOpacity(material, &opacity) == SU_ERROR_NONE)
+      key.color_a = static_cast<unsigned char>(std::lround(opacity * 255.0));
+  }
+  return key;
+}
+
 void append_face_mesh(
     SUFaceRef face,
     SUTextureWriterRef texture_writer,
     const SUTransformation* transform,
     std::unordered_map<LayerMaterialKey, GeometryChunk, LayerMaterialKeyHash>& chunks,
     std::vector<MaterialKey>& material_order,
-    int layer_index) {
+    int layer_index, InheritedPaint paint) {
   long front_tex_id = -1, back_tex_id = -1;
   bool load_face_ok = (SUTextureWriterLoadFace(texture_writer, face, &front_tex_id, &back_tex_id) == SU_ERROR_NONE);
 
@@ -178,20 +253,19 @@ void append_face_mesh(
     return;
   }
 
-  MaterialKey mat_key;
-  mat_key.texture_id = front_tex_id;
-  mat_key.color_r = mat_key.color_g = mat_key.color_b = 200;
-  mat_key.color_a = 255;
-  SUMaterialRef mat = SU_INVALID;
-  if (SUFaceGetFrontMaterial(face, &mat) == SU_ERROR_NONE) {
-    SUColor col;
-    if (SUMaterialGetColor(mat, &col) == SU_ERROR_NONE) {
-      mat_key.color_r = col.red;
-      mat_key.color_g = col.green;
-      mat_key.color_b = col.blue;
-      mat_key.color_a = col.alpha;
-    }
-  }
+  MaterialKey mat_key = face_paint(face, true, front_tex_id, texture_writer,
+                                  paint, mesh, stq, has_uv, nVerts);
+  SUTransformation inverse;
+  const bool invertible = transform && SUTransformationGetInverse(transform, &inverse) == SU_ERROR_NONE;
+  bool mirrored = false;
+  if (transform) SUTransformationIsMirrored(transform, &mirrored);
+  const auto transform_normal = [&](SUVector3D n) {
+    if (!invertible) return n;
+    const auto& m = inverse.values;
+    return SUVector3D{m[0]*n.x + m[1]*n.y + m[2]*n.z,
+                      m[4]*n.x + m[5]*n.y + m[6]*n.z,
+                      m[8]*n.x + m[9]*n.y + m[10]*n.z};
+  };
 
   LayerMaterialKey lmk;
   lmk.layer_index = layer_index;
@@ -215,8 +289,7 @@ void append_face_mesh(
     chunk.positions.push_back(static_cast<float>(p.y * INCH_TO_METER));
     chunk.positions.push_back(static_cast<float>(p.z * INCH_TO_METER));
 
-    SUVector3D n = norms[i];
-    if (transform) SUVector3DTransform(transform, &n);
+    SUVector3D n = transform_normal(norms[i]);
     double len = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
     if (len > 0.0) { n.x /= len; n.y /= len; n.z /= len; }
     chunk.normals.push_back(static_cast<float>(n.x));
@@ -232,24 +305,14 @@ void append_face_mesh(
       chunk.uvs.push_back(0.0f);
     }
   }
-  for (size_t i = 0; i < idx.size(); i++)
+  for (size_t i = 0; i < idx.size(); i += 3) {
     chunk.indices.push_back(static_cast<unsigned int>(base + idx[i]));
-
-  // Back face: same positions, negated normals, back UVs, back material
-  MaterialKey back_key;
-  back_key.texture_id = back_tex_id;
-  back_key.color_r = back_key.color_g = back_key.color_b = 200;
-  back_key.color_a = 255;
-  SUMaterialRef back_mat = SU_INVALID;
-  if (SUFaceGetBackMaterial(face, &back_mat) == SU_ERROR_NONE) {
-    SUColor col;
-    if (SUMaterialGetColor(back_mat, &col) == SU_ERROR_NONE) {
-      back_key.color_r = col.red;
-      back_key.color_g = col.green;
-      back_key.color_b = col.blue;
-      back_key.color_a = col.alpha;
-    }
+    chunk.indices.push_back(static_cast<unsigned int>(base + idx[i + (mirrored ? 2 : 1)]));
+    chunk.indices.push_back(static_cast<unsigned int>(base + idx[i + (mirrored ? 1 : 2)]));
   }
+
+  MaterialKey back_key = face_paint(face, false, back_tex_id, texture_writer,
+                                  paint, mesh, stq_back, has_back_uv, nVerts);
 
   LayerMaterialKey back_lmk;
   back_lmk.layer_index = layer_index;
@@ -273,8 +336,7 @@ void append_face_mesh(
     back_chunk.positions.push_back(static_cast<float>(p.y * INCH_TO_METER));
     back_chunk.positions.push_back(static_cast<float>(p.z * INCH_TO_METER));
 
-    SUVector3D n = norms[i];
-    if (transform) SUVector3DTransform(transform, &n);
+    SUVector3D n = transform_normal(norms[i]);
     double len = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
     if (len > 0.0) { n.x /= len; n.y /= len; n.z /= len; }
     back_chunk.normals.push_back(static_cast<float>(-n.x));
@@ -290,8 +352,11 @@ void append_face_mesh(
       back_chunk.uvs.push_back(0.0f);
     }
   }
-  for (size_t i = 0; i < idx.size(); i++)
+  for (size_t i = 0; i < idx.size(); i += 3) {
     back_chunk.indices.push_back(static_cast<unsigned int>(back_base + idx[i]));
+    back_chunk.indices.push_back(static_cast<unsigned int>(back_base + idx[i + (mirrored ? 1 : 2)]));
+    back_chunk.indices.push_back(static_cast<unsigned int>(back_base + idx[i + (mirrored ? 2 : 1)]));
+  }
 
   SUMeshHelperRelease(&mesh);
 }
@@ -302,9 +367,8 @@ void process_entities(
     const SUTransformation* transform,
     std::unordered_map<LayerMaterialKey, GeometryChunk, LayerMaterialKeyHash>& chunks,
     std::vector<MaterialKey>& material_order,
-    const std::vector<SULayerRef>& layer_refs,
     const std::vector<std::string>& layer_names,
-    int layer_index) {
+    int layer_index, InheritedPaint paint) {
   size_t num_faces = 0;
   if (SUEntitiesGetNumFaces(entities, &num_faces) == SU_ERROR_NONE && num_faces > 0) {
     std::vector<SUFaceRef> faces(num_faces);
@@ -313,9 +377,10 @@ void process_entities(
       for (size_t i = 0; i < count; i++) {
         int face_layer = layer_index;
         SUDrawingElementRef draw = SUFaceToDrawingElement(faces[i]);
-        if (SUIsValid(draw))
-          face_layer = get_layer_index_for_drawing_element(draw, layer_names);
-        append_face_mesh(faces[i], texture_writer, transform, chunks, material_order, face_layer);
+        if (!visible(draw)) continue;
+        const int tag = get_layer_index_for_drawing_element(draw, layer_names);
+        if (tag != 0) face_layer = tag;
+        append_face_mesh(faces[i], texture_writer, transform, chunks, material_order, face_layer, paint);
       }
     }
   }
@@ -326,6 +391,7 @@ void process_entities(
     size_t count = 0;
     if (SUEntitiesGetGroups(entities, num_groups, groups.data(), &count) == SU_ERROR_NONE) {
       for (size_t i = 0; i < count; i++) {
+        if (!visible(SUGroupToDrawingElement(groups[i]))) continue;
         SUEntitiesRef child = SU_INVALID;
         if (SUGroupGetEntities(groups[i], &child) != SU_ERROR_NONE) continue;
         SUTransformation gt = identity_transform();
@@ -333,10 +399,10 @@ void process_entities(
         SUTransformation combined = combine_transform(transform, &gt);
         int child_layer = layer_index;
         SUDrawingElementRef draw = SUGroupToDrawingElement(groups[i]);
-        if (SUIsValid(draw))
-          child_layer = get_layer_index_for_drawing_element(draw, layer_names);
+        const int tag = get_layer_index_for_drawing_element(draw, layer_names);
+        if (tag != 0) child_layer = tag;
         process_entities(child, texture_writer, &combined, chunks, material_order,
-                         layer_refs, layer_names, child_layer);
+                         layer_names, child_layer, inherited_paint(draw, SUGroupToEntity(groups[i]), paint));
       }
     }
   }
@@ -347,6 +413,7 @@ void process_entities(
     size_t count = 0;
     if (SUEntitiesGetInstances(entities, num_instances, instances.data(), &count) == SU_ERROR_NONE) {
       for (size_t i = 0; i < count; i++) {
+        if (!visible(SUComponentInstanceToDrawingElement(instances[i]))) continue;
         SUComponentDefinitionRef def = SU_INVALID;
         if (SUComponentInstanceGetDefinition(instances[i], &def) != SU_ERROR_NONE) continue;
         SUEntitiesRef def_entities = SU_INVALID;
@@ -356,10 +423,10 @@ void process_entities(
         SUTransformation combined = combine_transform(transform, &it);
         int inst_layer = layer_index;
         SUDrawingElementRef draw = SUComponentInstanceToDrawingElement(instances[i]);
-        if (SUIsValid(draw))
-          inst_layer = get_layer_index_for_drawing_element(draw, layer_names);
+        const int tag = get_layer_index_for_drawing_element(draw, layer_names);
+        if (tag != 0) inst_layer = tag;
         process_entities(def_entities, texture_writer, &combined, chunks, material_order,
-                         layer_refs, layer_names, inst_layer);
+                         layer_names, inst_layer, inherited_paint(draw, SUComponentInstanceToEntity(instances[i]), paint));
       }
     }
   }
@@ -387,6 +454,7 @@ void collect_line_segments(SUEntitiesRef entities, const SUTransformation* trans
         size_t edge_count = 0;
         if (SUCurveGetEdges(curves[i], num_edges, edges.data(), &edge_count) != SU_ERROR_NONE) continue;
         for (size_t e = 0; e < edge_count; e++) {
+          if (!visible(SUEdgeToDrawingElement(edges[e]))) continue;
           SUVertexRef v0 = SU_INVALID, v1 = SU_INVALID;
           if (SUEdgeGetStartVertex(edges[e], &v0) != SU_ERROR_NONE || SUEdgeGetEndVertex(edges[e], &v1) != SU_ERROR_NONE) continue;
           if (!SUIsValid(v0) || !SUIsValid(v1)) continue;
@@ -412,6 +480,7 @@ void collect_line_segments(SUEntitiesRef entities, const SUTransformation* trans
     size_t count = 0;
     if (SUEntitiesGetEdges(entities, true, num_edges, edges.data(), &count) == SU_ERROR_NONE) {
       for (size_t i = 0; i < count; i++) {
+        if (!visible(SUEdgeToDrawingElement(edges[i]))) continue;
         SUVertexRef v0 = SU_INVALID, v1 = SU_INVALID;
         if (SUEdgeGetStartVertex(edges[i], &v0) != SU_ERROR_NONE || SUEdgeGetEndVertex(edges[i], &v1) != SU_ERROR_NONE) continue;
         if (!SUIsValid(v0) || !SUIsValid(v1)) continue;
@@ -436,6 +505,7 @@ void collect_line_segments(SUEntitiesRef entities, const SUTransformation* trans
     size_t count = 0;
     if (SUEntitiesGetGroups(entities, num_groups, groups.data(), &count) == SU_ERROR_NONE) {
       for (size_t i = 0; i < count; i++) {
+        if (!visible(SUGroupToDrawingElement(groups[i]))) continue;
         SUEntitiesRef child = SU_INVALID;
         if (SUGroupGetEntities(groups[i], &child) != SU_ERROR_NONE) continue;
         SUTransformation gt = identity_transform();
@@ -451,6 +521,7 @@ void collect_line_segments(SUEntitiesRef entities, const SUTransformation* trans
     size_t count = 0;
     if (SUEntitiesGetInstances(entities, num_instances, instances.data(), &count) == SU_ERROR_NONE) {
       for (size_t i = 0; i < count; i++) {
+        if (!visible(SUComponentInstanceToDrawingElement(instances[i]))) continue;
         SUComponentDefinitionRef def = SU_INVALID;
         if (SUComponentInstanceGetDefinition(instances[i], &def) != SU_ERROR_NONE) continue;
         SUEntitiesRef def_entities = SU_INVALID;
@@ -586,7 +657,7 @@ void collect_placed_images(
     const std::vector<std::string>& layer_names,
     std::unordered_map<LayerMaterialKey, GeometryChunk, LayerMaterialKeyHash>& chunks,
     std::vector<MaterialKey>& material_order,
-    std::vector<PlacedImageData>& placed_image_data) {
+    std::vector<PlacedImageData>& placed_image_data, int inherited_layer) {
   size_t num_images = 0;
   if (SUEntitiesGetNumImages(entities, &num_images) != SU_ERROR_NONE || num_images == 0) {}
   else {
@@ -596,8 +667,9 @@ void collect_placed_images(
       for (size_t i = 0; i < count; i++) {
         int layer_index = 0;
         SUDrawingElementRef draw = SUImageToDrawingElement(images[i]);
-        if (SUIsValid(draw))
-          layer_index = get_layer_index_for_drawing_element(draw, layer_names);
+        if (!visible(draw)) continue;
+        layer_index = get_layer_index_for_drawing_element(draw, layer_names);
+        if (layer_index == 0) layer_index = inherited_layer;
 
         SUTransformation img_transform = identity_transform();
         if (SUImageGetTransform(images[i], &img_transform) != SU_ERROR_NONE) {}
@@ -673,12 +745,15 @@ void collect_placed_images(
     size_t count = 0;
     if (SUEntitiesGetGroups(entities, num_groups, groups.data(), &count) == SU_ERROR_NONE) {
       for (size_t i = 0; i < count; i++) {
+        if (!visible(SUGroupToDrawingElement(groups[i]))) continue;
         SUEntitiesRef child = SU_INVALID;
         if (SUGroupGetEntities(groups[i], &child) != SU_ERROR_NONE) continue;
         SUTransformation gt = identity_transform();
         if (SUGroupGetTransform(groups[i], &gt) != SU_ERROR_NONE) continue;
         SUTransformation combined = combine_transform(transform, &gt);
-        collect_placed_images(child, &combined, layer_names, chunks, material_order, placed_image_data);
+        const int tag = get_layer_index_for_drawing_element(SUGroupToDrawingElement(groups[i]), layer_names);
+        collect_placed_images(child, &combined, layer_names, chunks, material_order,
+                              placed_image_data, tag == 0 ? inherited_layer : tag);
       }
     }
   }
@@ -688,6 +763,7 @@ void collect_placed_images(
     size_t count = 0;
     if (SUEntitiesGetInstances(entities, num_instances, instances.data(), &count) == SU_ERROR_NONE) {
       for (size_t i = 0; i < count; i++) {
+        if (!visible(SUComponentInstanceToDrawingElement(instances[i]))) continue;
         SUComponentDefinitionRef def = SU_INVALID;
         if (SUComponentInstanceGetDefinition(instances[i], &def) != SU_ERROR_NONE) continue;
         SUEntitiesRef def_entities = SU_INVALID;
@@ -695,7 +771,9 @@ void collect_placed_images(
         SUTransformation it = identity_transform();
         if (SUComponentInstanceGetTransform(instances[i], &it) != SU_ERROR_NONE) continue;
         SUTransformation combined = combine_transform(transform, &it);
-        collect_placed_images(def_entities, &combined, layer_names, chunks, material_order, placed_image_data);
+        const int tag = get_layer_index_for_drawing_element(SUComponentInstanceToDrawingElement(instances[i]), layer_names);
+        collect_placed_images(def_entities, &combined, layer_names, chunks, material_order,
+                              placed_image_data, tag == 0 ? inherited_layer : tag);
       }
     }
   }
@@ -767,16 +845,20 @@ bool convert_skp_to_glb(const char* input_path, const char* output_path) {
 
   const SUTransformation root = identity_transform();
   process_entities(entities, texture_writer, &root, chunks, material_order,
-                   layer_refs, layer_names, 0);
+                   layer_names, 0, {});
 
   std::vector<PlacedImageData> placed_image_data;
-  collect_placed_images(entities, &root, layer_names, chunks, material_order, placed_image_data);
+  collect_placed_images(entities, &root, layer_names, chunks, material_order, placed_image_data, 0);
 
   std::vector<LineSeg> line_segments;
   collect_line_segments(entities, &root, line_segments);
 
-  size_t num_textures = 0;
-  SUTextureWriterGetNumTextures(texture_writer, &num_textures);
+  // Use the IDs returned for exported faces. The SDK count is not an ID bound.
+  std::set<long> referenced_texture_ids;
+  for (const MaterialKey& key : material_order) {
+    if (key.texture_id >= 0)
+      referenced_texture_ids.insert(key.texture_id);
+  }
 
   tinygltf::TinyGLTF writer;
   tinygltf::Model gltf;
@@ -798,7 +880,7 @@ bool convert_skp_to_glb(const char* input_path, const char* output_path) {
 
   int image_index = 0;
   std::vector<bool> texture_has_alpha;
-  for (long tid = 0; tid < static_cast<long>(num_textures); tid++) {
+  for (long tid : referenced_texture_ids) {
     std::vector<unsigned char> rgba;
     int w = 0, h = 0;
     if (!extract_texture_image(texture_writer, tid, rgba, w, h)) continue;
@@ -879,7 +961,7 @@ bool convert_skp_to_glb(const char* input_path, const char* output_path) {
       mat.pbrMetallicRoughness.baseColorFactor[0] = 1.0;
       mat.pbrMetallicRoughness.baseColorFactor[1] = 1.0;
       mat.pbrMetallicRoughness.baseColorFactor[2] = 1.0;
-      mat.pbrMetallicRoughness.baseColorFactor[3] = 1.0;
+      mat.pbrMetallicRoughness.baseColorFactor[3] = key.color_a / 255.0;
     } else {
       if (key.texture_id >= 0)
         std::fprintf(stderr, "skp2glb: material mat_tex_%ld has no texture; using color fallback\n", (long)key.texture_id);
@@ -900,7 +982,7 @@ bool convert_skp_to_glb(const char* input_path, const char* output_path) {
     }
     mat.pbrMetallicRoughness.metallicFactor = 0.0;
     mat.pbrMetallicRoughness.roughnessFactor = 0.9;
-    mat.doubleSided = true;
+    mat.doubleSided = key.texture_id <= -2;
     if (key.color_a < 255)
       mat.alphaMode = "BLEND";
     else if (has_texture && texture_image_index >= 0 &&
