@@ -58,6 +58,7 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.LinearToneMapping;
 renderer.toneMappingExposure = 1;
 renderer.shadowMap.enabled = true;
+renderer.shadowMap.autoUpdate = false;
 renderer.localClippingEnabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 
@@ -82,6 +83,22 @@ dir.shadow.bias = -0.0001;
 scene.add(dir);
 scene.add(dir.target);
 
+let pendingFrame;
+let previousFrameTime;
+let dirty = false;
+let contextLost = false;
+
+function scheduleFrame() {
+  if (pendingFrame === undefined && !document.hidden && !contextLost)
+    pendingFrame = requestAnimationFrame(drawFrame);
+}
+
+function requestRender(shadows = false) {
+  dirty = true;
+  if (shadows) renderer.shadowMap.needsUpdate = true;
+  scheduleFrame();
+}
+
 const LAYER_PREFIX = 'Layer: ';
 
 function lerpHex(hexCool, hexWarm, t) {
@@ -98,6 +115,7 @@ function updateSkyTint() {
   const t = Math.max(0, Math.min(1, value / 100));
   const lerpedHex = lerpHex(0x87ceeb, 0xc8d4e0, t);
   hemisphere.color.setHex(lerpedHex);
+  requestRender();
 }
 
 function updateAmbientTint() {
@@ -105,6 +123,7 @@ function updateAmbientTint() {
   const t = Math.max(0, Math.min(1, value / 100));
   const lerpedHex = lerpHex(0x404060, 0x505050, t);
   ambient.color.setHex(lerpedHex);
+  requestRender();
 }
 
 function updateLightIntensity() {
@@ -115,11 +134,13 @@ function updateLightIntensity() {
   dir.intensity = t * 1.2 * direct;
   ambient.intensity = (0.3 + 0.4 * t) * fill;
   hemisphere.intensity = (0.4 + 0.4 * t) * fill;
+  requestRender();
 }
 
 function updateExposure() {
   const pct = parseInt(exposureSliderEl?.value, 10) || 100;
   renderer.toneMappingExposure = pct / 100;
+  requestRender();
 }
 
 function updateNearPlane() {
@@ -127,6 +148,7 @@ function updateNearPlane() {
   const near = Math.max(0.001, val * 0.01);
   camera.near = Math.min(near, camera.far / 1.01);
   camera.updateProjectionMatrix();
+  requestRender();
 }
 
 function syncFarSlider() {
@@ -145,6 +167,7 @@ farSliderEl.addEventListener('input', () => {
   camera.far = Math.max(camera.near * 1.01, distance * (modelGroup?.scale.y ?? 1));
   camera.updateProjectionMatrix();
   syncFarSlider();
+  requestRender();
 });
 
 function getMovementSpeed() {
@@ -179,17 +202,22 @@ function applySun(direction) {
   const { center, size } = getModelBounds(modelGroup);
   const radius = Math.max(1, size.length() * 0.55);
   const distance = 2 * radius + 1;
-  dir.target.position.copy(center);
-  dir.position.copy(center).addScaledVector(
+  const position = center.clone().addScaledVector(
     sourceYUp ? direction.clone().applyMatrix4(sourceRotation) : direction, distance);
   const shadowCamera = dir.shadow.camera;
+  const visible = direction.z > 0;
+  const changed = !dir.position.equals(position) || !dir.target.position.equals(center) ||
+    shadowCamera.right !== radius || dir.visible !== visible || dir.castShadow !== siteShadows.checked;
+  dir.target.position.copy(center);
+  dir.position.copy(position);
   shadowCamera.left = shadowCamera.bottom = -radius;
   shadowCamera.right = shadowCamera.top = radius;
   shadowCamera.near = Math.max(0.01, distance - radius);
   shadowCamera.far = distance + radius;
   shadowCamera.updateProjectionMatrix();
-  dir.visible = direction.z > 0;
+  dir.visible = visible;
   dir.castShadow = siteShadows.checked;
+  if (changed) requestRender(true);
 }
 
 function updateSolarTime() {
@@ -202,7 +230,10 @@ function updateSolarTime() {
 }
 
 for (const control of [siteTime, siteOffset, siteDst]) control.addEventListener('change', updateSolarTime);
-siteShadows.addEventListener('change', () => { dir.castShadow = siteShadows.checked; });
+siteShadows.addEventListener('change', () => {
+  dir.castShadow = siteShadows.checked;
+  requestRender(dir.castShadow);
+});
 
 const objectPanel = document.getElementById('model-objects');
 const sectionPanel = document.getElementById('model-sections');
@@ -216,12 +247,17 @@ const savedFinishes = new WeakMap();
 let reflections;
 const sectionInputs = [];
 const annotationLabels = [];
+let activeSectionPlanes = [];
 const projected = new THREE.Vector3();
 
 function setNodeVisibility(node) {
-  node.visible = node.userData.tagShown !== false &&
+  const visible = node.userData.tagShown !== false &&
     node.userData.manuallyShown !== false && node.userData.sceneShown !== false &&
     node.userData.isolatedShown !== false;
+  if (node.visible !== visible) {
+    node.visible = visible;
+    requestRender(true);
+  }
 }
 
 function isolateObject(selected) {
@@ -266,6 +302,11 @@ function disposeSectionOverlay() {
 function applySections() {
   disposeSectionOverlay();
   const active = sectionStyle?.DisplaySectionCuts === false ? [] : sectionInputs.filter(({ input }) => input.checked);
+  const planes = active.map(({ plane }) => plane);
+  const changed = planes.length !== activeSectionPlanes.length ||
+    planes.some((plane, index) => plane !== activeSectionPlanes[index]);
+  activeSectionPlanes = planes;
+  requestRender(changed);
   modelGroup.traverse((node) => {
     if (!node.material) return;
     const scope = new Set();
@@ -299,6 +340,7 @@ function setupModelDetails(metadata) {
   sectionStyle = undefined;
   objectNodes.clear();
   sectionInputs.length = 0;
+  activeSectionPlanes = [];
   const objectList = objectPanel.querySelector('ul');
   const sectionList = sectionPanel.querySelector('ul');
   objectList.replaceChildren();
@@ -451,6 +493,9 @@ function applyViewStyle(style) {
         metalnessMap: material.metalnessMap, normalMap: material.normalMap, aoMap: material.aoMap,
       });
       const finish = savedFinishes.get(material);
+      if (mesh.castShadow && (material.wireframe !== wireframe ||
+          (material.alphaTest > 0 && material.map !== (monochrome ? null : finish.map))))
+        requestRender(true);
       material.wireframe = wireframe;
       for (const key of ['map', 'roughnessMap', 'metalnessMap', 'normalMap', 'aoMap'])
         material[key] = monochrome ? null : finish[key];
@@ -466,6 +511,7 @@ function applyViewStyle(style) {
 function selectSavedView(index) {
   const view = savedViews[index];
   if (!view || !modelGroup) return;
+  requestRender();
   const pose = view.camera;
   if (pose && [pose.eye, pose.target, pose.up].every(v =>
       Array.isArray(v) && v.length === 3 && v.every(Number.isFinite))) {
@@ -709,6 +755,7 @@ function resetCamera() {
   const d = Math.max(size.x, size.y, size.z) * 1.2;
   camera.position.set(center.x + d * 0.7, center.y + d * 0.5, center.z + d * 0.7);
   camera.lookAt(center);
+  requestRender();
 }
 
 function loadModelFromBlob(blob, sequence = ++importSequence) {
@@ -842,6 +889,7 @@ function loadModelFromBlob(blob, sequence = ++importSequence) {
           buildLayersPanel();
           setupModelDetails(metadata);
           selectSavedView(0);
+          requestRender(true);
           setStatus('Model loaded. WASD move · R/F up/down · Drag to look · Arrows · Q/E roll');
           setLoading(false);
         },
@@ -932,12 +980,19 @@ if (edgesToggleEl) {
   edgesToggleEl.addEventListener('change', () => {
     const on = !!edgesToggleEl.checked;
     edgeLines.forEach((line) => { line.visible = on; });
+    requestRender();
   });
 }
 if (contoursToggleEl) {
   contoursToggleEl.addEventListener('change', () => {
     const on = !!contoursToggleEl.checked;
-    contourNodes.forEach((n) => { n.visible = on; });
+    let affectsShadows = false;
+    for (const node of contourNodes) {
+      if (node.visible === on) continue;
+      node.visible = on;
+      node.traverse(child => { affectsShadows ||= child.castShadow; });
+    }
+    requestRender(affectsShadows);
   });
 }
 updateLightIntensity();
@@ -958,15 +1013,102 @@ window.addEventListener('resize', () => {
   }
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  requestRender();
 });
 
-const clock = new THREE.Clock();
-function animate() {
-  const delta = clock.getDelta();
-  controls.movementSpeed = getMovementSpeed();
-  controls.update(delta);
-  renderer.render(scene, camera);
-  positionAnnotations();
-  requestAnimationFrame(animate);
+// FlyControls r187 tracks input separately from the camera updates in update().
+function navigating() {
+  return controls._moveVector.lengthSq() > 0 || controls._rotationVector.lengthSq() > 0;
 }
-animate();
+
+function wakeNavigation() {
+  if (!navigating()) {
+    previousFrameTime = undefined;
+    return;
+  }
+  previousFrameTime ??= performance.now();
+  scheduleFrame();
+}
+
+const dragPointers = new Set();
+canvas.addEventListener('pointerdown', event => {
+  dragPointers.add(event.pointerId);
+  canvas.setPointerCapture(event.pointerId);
+  controls._status = dragPointers.size;
+});
+canvas.addEventListener('pointermove', wakeNavigation);
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  canvas.addEventListener(type, event => {
+    if (dragPointers.delete(event.pointerId) && type === 'lostpointercapture') {
+      controls._moveState.yawLeft = controls._moveState.pitchDown = 0;
+      controls._updateRotationVector();
+    }
+    controls._status = dragPointers.size;
+    wakeNavigation();
+  });
+}
+window.addEventListener('keydown', wakeNavigation);
+window.addEventListener('keyup', wakeNavigation);
+
+function stopNavigation() {
+  for (const key of Object.keys(controls._moveState)) controls._moveState[key] = 0;
+  controls._updateMovementVector();
+  controls._updateRotationVector();
+  controls._status = 0;
+  const pointers = [...dragPointers];
+  dragPointers.clear();
+  for (const id of pointers) {
+    if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+  }
+  previousFrameTime = undefined;
+}
+
+function cancelFrame() {
+  if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
+  pendingFrame = undefined;
+}
+
+window.addEventListener('blur', stopNavigation);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    stopNavigation();
+    cancelFrame();
+  } else {
+    requestRender();
+  }
+});
+canvas.addEventListener('webglcontextlost', () => {
+  contextLost = true;
+  stopNavigation();
+  cancelFrame();
+});
+canvas.addEventListener('webglcontextrestored', () => {
+  contextLost = false;
+  requestRender(true);
+});
+for (const toggle of [annotationToggle, guidesToggle])
+  toggle.addEventListener('change', () => requestRender());
+
+function drawFrame() {
+  pendingFrame = undefined;
+  if (document.hidden || contextLost) return;
+  const moving = navigating();
+  if (moving) {
+    const now = performance.now();
+    const delta = Math.min(50, now - (previousFrameTime ?? now)) / 1000;
+    previousFrameTime = now;
+    controls.movementSpeed = getMovementSpeed();
+    controls.update(delta);
+  } else {
+    previousFrameTime = undefined;
+  }
+  if (dirty || moving) {
+    dirty = false;
+    camera.updateMatrixWorld();
+    positionAnnotations();
+    renderer.render(scene, camera);
+  }
+  if (moving) scheduleFrame();
+}
+
+requestRender(true);
