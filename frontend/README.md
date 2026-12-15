@@ -4,6 +4,18 @@ Single-page web viewer for glTF/GLB models (and SketchUp .skp via backend conver
 
 ---
 
+## Inspecting SketchUp models
+
+Use **Saved view** to apply the saved camera, visibility, style, section settings,
+and sun direction. **Restore** resets the selected saved view after navigating.
+Change **Site time** to study sunlight, using the displayed UTC offset and
+daylight-saving checkbox for the selected date.
+
+The Tags and Model objects panels control visibility independently. An imported
+SKP can be converted again with an additional hidden tag using its **Include**
+button. **Section cuts**, **Annotations**, and **Guides** appear when the export
+contains those features.
+
 ## 1. Install and run
 
 - **Prerequisites:** Node.js LTS (e.g. 20.x). No backend or converter is required to run the app or to open **.glb** files.
@@ -55,9 +67,9 @@ Exact ranges, DOM ids, and behavior for each UI customization.
 ### SketchUp-like look (environment and materials)
 
 - **Background:** Canvas texture gradient (sky grey/blue top → light grey bottom), no fog (`scene.fog = null`).
-- **Lighting:** HemisphereLight + DirectionalLight + AmbientLight; linear tone mapping (`THREE.LinearToneMapping`); directional casts shadows (PCFSoftShadowMap, mapSize 2048, bias -0.0001).
+- **Lighting:** HemisphereLight + DirectionalLight + AmbientLight; linear tone mapping (`THREE.LinearToneMapping`); directional casts shadows (PCFShadowMap, mapSize 2048, bias -0.0001).
 - **Ground plane:** Added after load; size from model bounds (`maxHoriz * 2.5`); color `0xd0ddc8`; Y position below model; `receiveShadow = true`.
-- **Materials on load:** For each mesh material: `roughness = 1`, `metalness = 0`. If `transparent` or `opacity < 1`: `transparent = true`, `depthWrite = false`, mesh `renderOrder = 1`. All meshes: `castShadow = true`, `receiveShadow = true`.
+- **Materials on load:** DrawDown metadata enables native glTF PBR materials and imported shadow flags. Legacy imports retain the viewer's matte material defaults.
 
 ### Reset camera
 
