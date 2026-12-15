@@ -50,7 +50,7 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.LinearToneMapping;
 renderer.toneMappingExposure = 1;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 
 // Lights – SketchUp-like: hemisphere (sky/ground) + softer directional
 const ambient = new THREE.AmbientLight(0x404060, 0.5);
