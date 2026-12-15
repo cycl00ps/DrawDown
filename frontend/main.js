@@ -18,6 +18,11 @@ const exposureSliderEl = document.getElementById('exposure-slider');
 const edgesToggleEl = document.getElementById('edges-toggle');
 const contoursToggleEl = document.getElementById('contours-toggle');
 const nearSliderEl = document.getElementById('near-slider');
+const farSliderEl = document.getElementById('far-slider');
+const farDistanceEl = document.getElementById('far-distance');
+const defaultFar = 2000;
+const minFarMetres = 0.01;
+let maxFarMetres = defaultFar;
 const speedSliderEl = document.getElementById('speed-slider');
 const skyTintSliderEl = document.getElementById('sky-tint-slider');
 const ambientTintSliderEl = document.getElementById('ambient-tint-slider');
@@ -42,7 +47,7 @@ scene.background = bgTexture;
 // Fog disabled for SketchUp look parity (was flattening depth)
 scene.fog = null;
 
-let camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 2000);
+let camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, defaultFar);
 camera.position.set(10, 5, 10);
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -120,9 +125,27 @@ function updateExposure() {
 function updateNearPlane() {
   const val = parseInt(nearSliderEl?.value, 10) ?? 10;
   const near = Math.max(0.001, val * 0.01);
-  camera.near = near;
+  camera.near = Math.min(near, camera.far / 1.01);
   camera.updateProjectionMatrix();
 }
+
+function syncFarSlider() {
+  const distance = camera.far / (modelGroup?.scale.y ?? 1);
+  maxFarMetres = Math.max(maxFarMetres, distance);
+  const fraction = Math.log(distance / minFarMetres) / Math.log(maxFarMetres / minFarMetres);
+  farSliderEl.value = fraction * Number(farSliderEl.max);
+  const label = `${Number(distance.toPrecision(4))} m`;
+  farDistanceEl.value = label;
+  farSliderEl.setAttribute('aria-valuetext', label);
+}
+
+farSliderEl.addEventListener('input', () => {
+  const fraction = farSliderEl.valueAsNumber / Number(farSliderEl.max);
+  const distance = minFarMetres * (maxFarMetres / minFarMetres) ** fraction;
+  camera.far = Math.max(camera.near * 1.01, distance * (modelGroup?.scale.y ?? 1));
+  camera.updateProjectionMatrix();
+  syncFarSlider();
+});
 
 function getMovementSpeed() {
   const el = document.getElementById('speed-slider');
@@ -471,6 +494,7 @@ function selectSavedView(index) {
       camera.near = near;
       camera.far = far;
       camera.updateProjectionMatrix();
+      syncFarSlider();
     }
     camera.lookAt(target);
   }
@@ -810,6 +834,10 @@ function loadModelFromBlob(blob, sequence = ++importSequence) {
           groundPlane.position.set(0, center.y - size.y / 2 - 0.01, 0);
           groundPlane.receiveShadow = true;
           scene.add(groundPlane);
+          maxFarMetres = defaultFar;
+          camera.far = defaultFar;
+          updateNearPlane();
+          syncFarSlider();
           resetCamera();
           buildLayersPanel();
           setupModelDetails(metadata);

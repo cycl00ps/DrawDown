@@ -21,8 +21,8 @@
     }
     #ui button:hover, #ui label:hover { background: #3a3a3a; }
     #ui input[type="file"] { display: none; }
-    #light-wrap, #exposure-wrap, #near-wrap, #speed-wrap, #sky-tint-wrap, #ambient-tint-wrap { display: flex; align-items: center; gap: 8px; font-size: 12px; }
-    #light-wrap input[type="range"], #exposure-wrap input[type="range"], #near-wrap input[type="range"], #speed-wrap input[type="range"], #sky-tint-wrap input[type="range"], #ambient-tint-wrap input[type="range"] { width: 90px; }
+    #light-wrap, #exposure-wrap, #near-wrap, #far-wrap, #speed-wrap, #sky-tint-wrap, #ambient-tint-wrap { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+    #light-wrap input[type="range"], #exposure-wrap input[type="range"], #near-wrap input[type="range"], #far-wrap input[type="range"], #speed-wrap input[type="range"], #sky-tint-wrap input[type="range"], #ambient-tint-wrap input[type="range"] { width: 90px; }
     #status { font-size: 12px; color: #888; margin-left: auto; }
     #hint {
       position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
@@ -59,6 +59,7 @@
     <div id="light-wrap"><label for="light-slider">Light</label><input type="range" id="light-slider" min="0" max="200" value="100" /></div>
     <div id="exposure-wrap"><label for="exposure-slider">Exposure</label><input type="range" id="exposure-slider" min="50" max="200" value="100" /></div>
     <div id="near-wrap"><label for="near-slider">Near</label><input type="range" id="near-slider" min="1" max="100" value="10" /></div>
+    <div id="far-wrap"><label for="far-slider">Far</label><input type="range" id="far-slider" min="0" max="1000" step="any" value="1000" /><output id="far-distance" for="far-slider">2000 m</output></div>
     <div id="speed-wrap"><label for="speed-slider">Speed</label><input type="range" id="speed-slider" min="5" max="200" value="100" /></div>
     <div id="sky-tint-wrap"><label for="sky-tint-slider">Sky</label><input type="range" id="sky-tint-slider" min="0" max="100" value="0" /></div>
     <div id="ambient-tint-wrap"><label for="ambient-tint-slider">Ambient</label><input type="range" id="ambient-tint-slider" min="0" max="100" value="0" /></div>

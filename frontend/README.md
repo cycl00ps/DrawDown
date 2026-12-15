@@ -8,6 +8,8 @@ Single-page web viewer for glTF/GLB models (and SketchUp .skp via backend conver
 
 Use **Saved view** to apply the saved camera, visibility, style, section settings,
 and sun direction. **Restore** resets the selected saved view after navigating.
+Use **Far** to adjust the camera draw distance in metres. Selecting or restoring
+a saved view reapplies its camera clipping settings.
 Change **Site time** to study sunlight, using the displayed UTC offset and
 daylight-saving checkbox for the selected date.
 
@@ -32,7 +34,7 @@ contains those features.
 - **Two ways to load:**  
   (1) **Open .glb (pre-converted)** – file picker, parse GLB client-side with GLTFLoader.  
   (2) **Open .skp file** – upload to backend `/api/convert`, receive GLB, then same parse path.
-- **Top bar:** File buttons; **Light** and **Exposure** sliders; **Near** (camera near plane) and **Speed** (movement speed) sliders; **Reset camera**; **Edges** and **Contours** checkboxes; status text.
+- **Top bar:** File buttons; **Light** and **Exposure** sliders; **Near** and **Far** (camera clipping planes) and **Speed** (movement speed) sliders; **Reset camera**; **Edges** and **Contours** checkboxes; status text.
 - **Layers panel:** Appears when a model is loaded. Lists nodes whose name starts with `Layer: `; checkboxes toggle visibility (no backend dependency).
 - **Controls:** Three.js FlyControls – WASD move, R/F up/down, mouse drag to look, Arrow keys pitch/yaw, Q/E roll. Speed is driven by the Speed slider only (no Shift modifier).
 
@@ -48,7 +50,8 @@ Exact ranges, DOM ids, and behavior for each UI customization.
 | -------- | ----------------- | -------------------------- | -------- |
 | Light    | `light-slider`    | min 0, max 200, value 100  | `updateLightIntensity()`: percentage → scale for `dir.intensity`, `ambient.intensity`, `hemisphere.intensity` (e.g. dir = (pct/100)*1.2). |
 | Exposure | `exposure-slider` | min 50, max 200, value 100  | `updateExposure()`: `renderer.toneMappingExposure = pct / 100`. |
-| Near     | `near-slider`     | min 1, max 100, value 10    | `updateNearPlane()`: `camera.near = Math.max(0.001, val * 0.01)` then `camera.updateProjectionMatrix()`. Value 10 ≈ 0.1 (default); lower slider = smaller near = can get closer without clipping. |
+| Near     | `near-slider`     | min 1, max 100, value 10    | `updateNearPlane()`: `camera.near = Math.max(0.001, val * 0.01)` then `camera.updateProjectionMatrix()`. Value 10 ≈ 0.1 (default); lower slider lets you get closer, and the near plane stays below the far plane. |
+| Far      | `far-slider`      | Logarithmic range with a live readout in metres | Adjusts the camera far clipping plane. Saved views restore the imported distance. |
 | Speed    | `speed-slider`    | min 5, max 200, value 100   | `getMovementSpeed()` reads `document.getElementById('speed-slider')` each frame (avoids stale ref). Returns `(pct / 100) * 4` so 100% = 4. No Shift modifier; speed is slider-only. |
 
 ### Toggles (top bar)
